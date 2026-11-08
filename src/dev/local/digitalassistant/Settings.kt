@@ -13,20 +13,25 @@ import android.content.Context
  */
 object Settings {
     private const val PREFS = "assistant_prefs"
-    const val DEFAULT_PORT = 8792
+    // Direct to the ai1 TTS/STT server on host1 (WireGuard hub address 10.10.0.6), no host3 proxy hop.
+    const val DEFAULT_PORT = 8100
+    private const val LEGACY_PORT = 8792
+    private const val LEGACY_HOST = "10.10.0.2"
     // Same server the sibling apps default to (the newsdigest-server on the WireGuard network). Used when no
     // host was ever set, so a reinstall/rename needs no setup.
-    const val DEFAULT_HOST = "10.10.0.2"
+    const val DEFAULT_HOST = "10.10.0.6"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun getHost(context: Context): String = prefs(context).getString("host", "")?.ifBlank { DEFAULT_HOST } ?: DEFAULT_HOST
+    fun getHost(context: Context): String =
+        (prefs(context).getString("host", "")?.ifBlank { DEFAULT_HOST } ?: DEFAULT_HOST).let { if (it == LEGACY_HOST) DEFAULT_HOST else it }
 
     fun setHost(context: Context, host: String) {
         prefs(context).edit().putString("host", host).apply()
     }
 
-    fun getPort(context: Context): Int = prefs(context).getInt("port", DEFAULT_PORT)
+    fun getPort(context: Context): Int =
+        prefs(context).getInt("port", DEFAULT_PORT).let { if (it == LEGACY_PORT) DEFAULT_PORT else it }
 
     fun setPort(context: Context, port: Int) {
         prefs(context).edit().putInt("port", port).apply()
