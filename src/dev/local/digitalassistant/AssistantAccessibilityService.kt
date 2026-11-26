@@ -150,7 +150,6 @@ class AssistantAccessibilityService : AccessibilityService() {
             selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor)
             selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
             focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
-            maybeAutoSend(focused)
             return true
         }
         // ACTION_SET_TEXT isn't implemented by every editable view --
@@ -162,34 +161,7 @@ class AssistantAccessibilityService : AccessibilityService() {
         // "paste" a long-press context menu would.
         val pasted = focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         Log.d("AssistantInsert", "insertInto: ACTION_PASTE pasted=$pasted")
-        if (pasted) maybeAutoSend(focused)
         return pasted
-    }
-
-    /** Auto-submits after inserting into claude-agents-android's own chat
-     * input specifically -- asked for explicitly 2026-09-20 ("when Claude
-     * Agents app is in focus with the input field in focus, could you
-     * after the transcription also press the send button... it can take
-     * a while, so it's good if you can do it automatically"). Deliberately
-     * scoped to that one app's package (checked against the focused
-     * field itself, not the accessibility service's own idea of "active
-     * window") so dictating into any other app never gets an unexpected
-     * auto-submit. Searches within the SAME window the field came from
-     * (focused.window?.root), not rootInActiveWindow, for the same
-     * staleness reason findFocusedEditable() avoids it. */
-    private fun maybeAutoSend(focused: AccessibilityNodeInfo) {
-        if (focused.packageName != "dev.local.claudeagents") return
-        val root = focused.window?.root ?: return
-        findClickableNodeByText(root, "Send")?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
-
-    private fun findClickableNodeByText(node: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? {
-        if (node.isClickable && node.text?.toString() == text) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            findClickableNodeByText(child, text)?.let { return it }
-        }
-        return null
     }
 
     /** Finds the currently focused editable field, wherever it actually
@@ -225,9 +197,9 @@ class AssistantAccessibilityService : AccessibilityService() {
         // without meaning "don't insert here") made insertion fail
         // outright, not just skip auto-send. That app's chat screen has
         // exactly one message EditText, so finding ANY editable node
-        // there -- not requiring focus at all -- is safe, and keeps
-        // maybeAutoSend() working too since it keys off this same node's
-        // packageName.
+        // there -- not requiring focus at all -- is safe.
+        // Auto-send was removed 2026-11-26: text is only inserted, so it
+        // can be reviewed before sending.
         for (window in windows) {
             val root = window.root ?: continue
             if (root.packageName != "dev.local.claudeagents") continue
