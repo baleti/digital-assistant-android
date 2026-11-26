@@ -23,7 +23,9 @@ class AudioRecorder {
 
     fun isRecording(): Boolean = recording
 
-    fun start() {
+    /** onChunk, if given, receives each piece of audio as it is captured
+     * (on the recording thread) -- see LiveStt. */
+    fun start(onChunk: ((ByteArray) -> Unit)? = null) {
         if (recording) return
         synchronized(buffer) { buffer.reset() }
         val minBufSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -38,6 +40,7 @@ class AudioRecorder {
                 val n = rec.read(readBuf, 0, readBuf.size)
                 if (n > 0) {
                     synchronized(buffer) { buffer.write(readBuf, 0, n) }
+                    onChunk?.invoke(readBuf.copyOf(n))
                 }
             }
         }.apply { isDaemon = true; name = "AudioRecorder"; start() }

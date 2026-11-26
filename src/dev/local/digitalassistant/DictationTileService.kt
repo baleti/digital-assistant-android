@@ -54,6 +54,7 @@ class DictationTileService : TileService() {
         Thread {
             try {
                 val text = SttClient.transcribe(this, pcm)
+                Thread { PendingAudio.upload(applicationContext) }.start()
                 transcribing = false
                 mainHandler.post {
                     setTile(Tile.STATE_INACTIVE, "Dictate")
@@ -67,6 +68,7 @@ class DictationTileService : TileService() {
                     toast(if (injected) "Inserted (and copied)" else "Copied to clipboard - paste it in")
                 }
             } catch (e: Exception) {
+                PendingAudio.save(applicationContext, pcm)
                 transcribing = false
                 mainHandler.post {
                     setTile(Tile.STATE_INACTIVE, "Dictate")

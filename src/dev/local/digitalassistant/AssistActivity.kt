@@ -12,12 +12,16 @@ import android.graphics.PorterDuff
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -58,6 +62,9 @@ class AssistActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var card: LinearLayout
     private var stopped = false
+    private var live: LiveStt? = null
+    private var liveView: TextView? = null
+    private var liveScroll: ScrollView? = null
 
     // Captured in onCreate(), NOT at record-stop time -- confirmed live
     // 2026-09-20 that captureTarget() always came back empty when called
@@ -262,9 +269,46 @@ class AssistActivity : Activity() {
             setPadding(0, dp(6), 0, 0)
         }
         card.addView(elapsedView)
+        val transcript = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Theme.onBackground)
+            setOnClickListener { stopAndTranscribe(statusView, elapsedView) }
+        }
+        val scroll = ScrollView(this).apply { addView(transcript) }
+        card.addView(scroll, LinearLayout.LayoutParams(dp(280), dp(180)).apply { topMargin = dp(12) })
+        liveView = transcript
+        liveScroll = scroll
         card.setOnClickListener { stopAndTranscribe(statusView, elapsedView) }
 
-        audioRecorder.start()
+        val session = LiveStt(this) { stable, tentative -> mainHandler.post { showPartial(stable, tentative) } }
+        live = session
+        session.start()
+        audioRecorder.start { session.feed(it) }
+    }
+
+    /** Settled words in the normal colour, the still-changing tail muted. */
+    private fun showPartial(stable: String, tentative: String) {
+        val view = liveView ?: return
+        val text = SpannableStringBuilder(stable)
+        if (tentative.isNotEmpty()) {
+            if (text.isNotEmpty()) text.append(' ')
+            val from = text.length
+            text.append(tentative)
+            text.setSpan(ForegroundColorSpan(Theme.muted), from, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        view.text = text
+        liveScroll?.post { liveScroll?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // Tapping outside the card (or leaving) mid-recording: stop the mic and
+    // still close the live session, so the server transcribes and keeps it.
+    override fun onDestroy() {
+        if (audioRecorder.isRecording()) {
+            audioRecorder.stop()
+            val session = live
+            Thread { session?.finish(60) }.apply { isDaemon = true; start() }
+        }
+        super.onDestroy()
     }
 
     // Went modal -> background -> modal again, same day (2026-09-20).
@@ -302,15 +346,21 @@ class AssistActivity : Activity() {
         mainHandler.post(tick)
         Thread {
             try {
-                val text = SttClient.transcribe(this, pcm)
+                // Normally the live session already has nearly all of it
+                // transcribed; upload the whole recording only if that failed.
+                val seconds = pcm.size / (AudioRecorder.SAMPLE_RATE * 2)
+                val text = live?.finish(15L + seconds / 5) ?: SttClient.transcribe(this, pcm)
+                val app = applicationContext
+                Thread { PendingAudio.upload(app) }.start()
                 mainHandler.post {
                     mainHandler.removeCallbacks(tick)
                     finishWithResult(text)
                 }
             } catch (e: Exception) {
+                PendingAudio.save(applicationContext, pcm)
                 mainHandler.post {
                     mainHandler.removeCallbacks(tick)
-                    Toast.makeText(this, "Transcription failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Transcription failed, recording kept: ${e.message}", Toast.LENGTH_LONG).show()
                     finish()
                 }
             }
@@ -379,8 +429,4 @@ class AssistActivity : Activity() {
         mainHandler.postDelayed(tryInsert, 300)
     }
 
-    override fun onBackPressed() {
-        if (audioRecorder.isRecording()) audioRecorder.stop()
-        super.onBackPressed()
-    }
 }
