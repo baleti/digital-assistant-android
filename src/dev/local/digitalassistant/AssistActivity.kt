@@ -62,6 +62,7 @@ class AssistActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var card: LinearLayout
     private var stopped = false
+    private var stopNow: ((insert: Boolean) -> Unit)? = null
     private var live: LiveStt? = null
     private var liveView: TextView? = null
     private var liveScroll: ScrollView? = null
@@ -87,7 +88,7 @@ class AssistActivity : Activity() {
         val dp = { v: Int -> Theme.dp(this, v) }
         val root = FrameLayout(this).apply {
             setBackgroundColor(0x88000000.toInt())
-            setOnClickListener { finish() }
+            setOnClickListener { onOutsideTap() }
         }
         card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -274,6 +275,7 @@ class AssistActivity : Activity() {
             setTextColor(Theme.onBackground)
             setOnClickListener { stopAndTranscribe(statusView, elapsedView) }
         }
+        stopNow = { insert -> stopAndTranscribe(statusView, elapsedView, insert) }
         val scroll = ScrollView(this).apply { addView(transcript) }
         card.addView(scroll, LinearLayout.LayoutParams(dp(280), dp(180)).apply { topMargin = dp(12) })
         liveView = transcript
@@ -283,7 +285,10 @@ class AssistActivity : Activity() {
         val session = LiveStt(this) { stable, tentative -> mainHandler.post { showPartial(stable, tentative) } }
         live = session
         session.start()
-        audioRecorder.start { session.feed(it) }
+        audioRecorder.start(
+            onChunk = { session.feed(it) },
+            onAutoStop = { mainHandler.post { stopAndTranscribe(statusView, elapsedView, insert = false) } },
+        )
     }
 
     /** Settled words in the normal colour, the still-changing tail muted. */
@@ -300,14 +305,34 @@ class AssistActivity : Activity() {
         liveScroll?.post { liveScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    // Tapping outside the card (or leaving) mid-recording: stop the mic and
-    // still close the live session, so the server transcribes and keeps it.
-    override fun onDestroy() {
+    // A recording must never outlive the overlay being in use: tapping
+    // outside the card, going home, switching apps, locking the screen or
+    // invoking the assistant again all count as "stop" -- the text is still
+    // transcribed and delivered, never thrown away.
+    private fun onOutsideTap() {
+        if (audioRecorder.isRecording()) stopNow?.invoke(true) else finish()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
         if (audioRecorder.isRecording()) {
-            audioRecorder.stop()
-            val session = live
-            Thread { session?.finish(60) }.apply { isDaemon = true; start() }
+            stopNow?.invoke(true)
+        } else if (stopped) {
+            // Still waiting on an earlier transcription: it carries on and
+            // reports by itself, this launch gets a fresh menu.
+            finish()
+            startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+    }
+
+    override fun onStop() {
+        // Left the screen: don't type into whatever is in front now.
+        if (audioRecorder.isRecording()) stopNow?.invoke(false)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (audioRecorder.isRecording()) stopNow?.invoke(false)
         super.onDestroy()
     }
 
@@ -330,7 +355,7 @@ class AssistActivity : Activity() {
     // time "stop" is tapped, this overlay has long since taken window
     // focus for itself, so a capture attempt this late always came back
     // empty.
-    private fun stopAndTranscribe(statusView: TextView, elapsedView: TextView) {
+    private fun stopAndTranscribe(statusView: TextView, elapsedView: TextView, insert: Boolean = true) {
         if (stopped) return
         stopped = true
         val pcm = audioRecorder.stop()
@@ -344,36 +369,38 @@ class AssistActivity : Activity() {
             }
         }
         mainHandler.post(tick)
+        val app = applicationContext
         Thread {
             try {
                 // Normally the live session already has nearly all of it
                 // transcribed; upload the whole recording only if that failed.
                 val seconds = pcm.size / (AudioRecorder.SAMPLE_RATE * 2)
                 val text = live?.finish(15L + seconds / 5) ?: SttClient.transcribe(this, pcm)
-                val app = applicationContext
                 Thread { PendingAudio.upload(app) }.start()
                 mainHandler.post {
                     mainHandler.removeCallbacks(tick)
-                    finishWithResult(text)
+                    finishWithResult(text, insert)
                 }
             } catch (e: Exception) {
                 PendingAudio.save(applicationContext, pcm)
                 mainHandler.post {
                     mainHandler.removeCallbacks(tick)
-                    Toast.makeText(this, "Transcription failed, recording kept: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(app, "Transcription failed, recording kept: ${e.message}", Toast.LENGTH_LONG).show()
                     finish()
                 }
             }
         }.apply { isDaemon = true; name = "DictationTranscribe"; start() }
     }
 
-    private fun finishWithResult(text: String) {
+    private fun finishWithResult(text: String, insert: Boolean) {
+        // Dismissed while transcribing: the user has moved on, so copy only.
+        val dismissed = isFinishing || isDestroyed
         if (text.isBlank()) {
-            Toast.makeText(this, "Heard nothing", Toast.LENGTH_SHORT).show()
+            Toast.makeText(applicationContext, "Heard nothing", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
-        deliverText(text, "Dictated text")
+        deliverText(text, "Dictated text", insert && !dismissed)
     }
 
     // Inactive org-mode timestamp for "now", e.g. [2026-10-01 Thu 15:51] --
@@ -386,7 +413,7 @@ class AssistActivity : Activity() {
 
     /** Copies `text` to the clipboard (the guaranteed fallback), closes the
      * overlay, then tries to insert it into the captured/focused field. */
-    private fun deliverText(text: String, clipLabel: String) {
+    private fun deliverText(text: String, clipLabel: String, insert: Boolean = true) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(clipLabel, text))
         // finish() FIRST, THEN insert -- confirmed live 2026-09-22 this
@@ -410,6 +437,10 @@ class AssistActivity : Activity() {
         // the fresh-lookup fallback inside insertInto()/insertText() is
         // what actually needs the previous task back in front.
         finish()
+        if (!insert) {
+            Toast.makeText(applicationContext, "Dictation stopped - copied to clipboard", Toast.LENGTH_LONG).show()
+            return
+        }
         var attempt = 0
         lateinit var tryInsert: () -> Unit
         tryInsert = {

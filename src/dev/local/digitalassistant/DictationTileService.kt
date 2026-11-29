@@ -35,7 +35,7 @@ class DictationTileService : TileService() {
             toast("Open the Digital Assistant app once to grant microphone access")
             return
         }
-        audioRecorder.start()
+        audioRecorder.start(onAutoStop = { mainHandler.post { if (audioRecorder.isRecording()) stopAndTranscribe() } })
         setTile(Tile.STATE_ACTIVE, "Recording…")
     }
 
@@ -45,6 +45,12 @@ class DictationTileService : TileService() {
             if (audioRecorder.isRecording()) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE,
             if (audioRecorder.isRecording()) "Recording…" else "Dictate",
         )
+    }
+
+    override fun onDestroy() {
+        // Torn down mid-recording: keep the audio, it is uploaded later.
+        if (audioRecorder.isRecording()) PendingAudio.save(applicationContext, audioRecorder.stop())
+        super.onDestroy()
     }
 
     private fun stopAndTranscribe() {

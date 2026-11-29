@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
@@ -46,9 +47,10 @@ class WebSocketClient(
     /** Blocks until the connection ends. Run this on a background thread. */
     fun connect(listener: Listener) {
         try {
-            val sock = Socket(host, port)
-            sock.tcpNoDelay = true
+            val sock = Socket()
             socket = sock
+            sock.connect(InetSocketAddress(host, port), 8000)
+            sock.tcpNoDelay = true
             output = sock.getOutputStream()
             input = DataInputStream(BufferedInputStream(sock.getInputStream()))
 
@@ -211,7 +213,11 @@ class WebSocketClient(
     fun close() {
         if (!running) return
         running = false
-        try { sendFrame(0x8, ByteArray(0)) } catch (_: Exception) {}
+        // sendFrame shares a lock with a sender that may be stuck writing to a
+        // dead network, so never wait for it: closing the socket frees both.
+        val goodbye = Thread { try { sendFrame(0x8, ByteArray(0)) } catch (_: Exception) {} }
+        goodbye.apply { isDaemon = true; start() }
+        try { goodbye.join(500) } catch (_: InterruptedException) {}
         try { socket?.close() } catch (_: Exception) {}
     }
 }
