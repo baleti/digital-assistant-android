@@ -286,9 +286,24 @@ class AssistActivity : Activity() {
         live = session
         session.start()
         audioRecorder.start(
+            this,
             onChunk = { session.feed(it) },
             onAutoStop = { mainHandler.post { stopAndTranscribe(statusView, elapsedView, insert = false) } },
+            onLive = {
+                mainHandler.post {
+                    if (stopped) return@post
+                    statusView.text = if (audioRecorder.usingHeadset()) "● Recording on headset… tap to stop"
+                        else "● Recording on phone mic… tap to stop"
+                    statusView.setTextColor(Theme.onBackground)
+                }
+            },
         )
+        // Nothing is captured until the mic delivers real audio (a Bluetooth
+        // headset takes about a second to switch to call mode): say so, in
+        // the warning colour, until onLive above replaces it.
+        statusView.text = if (audioRecorder.usingHeadset()) "◌ Waiting for headset mic… don't speak yet"
+            else "◌ Starting mic… don't speak yet"
+        statusView.setTextColor(Theme.primary)
     }
 
     /** Settled words in the normal colour, the still-changing tail muted. */

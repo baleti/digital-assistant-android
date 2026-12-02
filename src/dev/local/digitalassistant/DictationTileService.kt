@@ -35,8 +35,12 @@ class DictationTileService : TileService() {
             toast("Open the Digital Assistant app once to grant microphone access")
             return
         }
-        audioRecorder.start(onAutoStop = { mainHandler.post { if (audioRecorder.isRecording()) stopAndTranscribe() } })
-        setTile(Tile.STATE_ACTIVE, "Recording…")
+        audioRecorder.start(
+            this,
+            onAutoStop = { mainHandler.post { if (audioRecorder.isRecording()) stopAndTranscribe() } },
+            onLive = { mainHandler.post { if (audioRecorder.isRecording()) { setTile(Tile.STATE_ACTIVE, "Recording…"); toast("Mic live - speak now") } } },
+        )
+        setTile(Tile.STATE_ACTIVE, if (audioRecorder.usingHeadset()) "Waiting for headset…" else "Starting mic…")
     }
 
     override fun onStartListening() {

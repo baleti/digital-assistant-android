@@ -1,8 +1,12 @@
 package dev.local.digitalassistant
 
+import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
@@ -27,19 +31,81 @@ class AudioRecorder {
     @Volatile private var recording = false
     private val buffer = ByteArrayOutputStream()
 
+    private var audioManager: AudioManager? = null
+    private var routedToHeadset = false
+
     fun isRecording(): Boolean = recording
+
+    /** True while the recording is routed to a Bluetooth headset mic. */
+    fun usingHeadset(): Boolean = routedToHeadset
+
+    /**
+     * Routes the call-audio path to a connected Bluetooth headset (2026-12-02:
+     * the headset mic copes far better with street noise than the phone's own
+     * mic). Returns the headset's input device, or null to use the phone mic.
+     * The headset needs about a second to switch from music to call mode; it
+     * delivers silence meanwhile, so the caller waits for onLive before saying
+     * "speak now".
+     */
+    @Suppress("DEPRECATION")
+    private fun routeToHeadset(context: Context): AudioDeviceInfo? {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioManager = am
+        val types = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
+        return try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val dev = am.availableCommunicationDevices.firstOrNull { it.type in types } ?: return null
+                if (!am.setCommunicationDevice(dev)) return null
+            } else {
+                if (!am.isBluetoothScoAvailableOffCall ||
+                    am.getDevices(AudioManager.GET_DEVICES_INPUTS).none { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                ) return null
+                am.startBluetoothSco()
+                am.isBluetoothScoOn = true
+            }
+            routedToHeadset = true
+            am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type in types }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseRoute() {
+        val am = audioManager ?: return
+        if (routedToHeadset) try {
+            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+            else {
+                am.isBluetoothScoOn = false
+                am.stopBluetoothSco()
+            }
+        } catch (_: Exception) {}
+        routedToHeadset = false
+        audioManager = null
+    }
 
     /** onChunk, if given, receives each piece of audio as it is captured
      * (on the recording thread) -- see LiveStt. onAutoStop is called once,
      * also on the recording thread, if the caller should stop now: too
      * long, silent for too long, or the microphone stopped delivering. It
-     * must post to another thread before calling stop(). */
-    fun start(onChunk: ((ByteArray) -> Unit)? = null, onAutoStop: (() -> Unit)? = null) {
+     * must post to another thread before calling stop(). onLive is called
+     * once, on the recording thread, when the microphone delivers its first
+     * real (non-silent) audio: only then is speech actually captured. */
+    fun start(
+        context: Context,
+        onChunk: ((ByteArray) -> Unit)? = null,
+        onAutoStop: (() -> Unit)? = null,
+        onLive: (() -> Unit)? = null,
+    ) {
         if (recording) return
         synchronized(buffer) { buffer.reset() }
+        val headset = routeToHeadset(context)
         val minBufSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBufSize, 4096)
-        val rec = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+        // The headset mic is only reachable on the call path (VOICE_COMMUNICATION).
+        val source = if (headset != null) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC
+        val rec = AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+        if (headset != null) rec.setPreferredDevice(headset)
         audioRecord = rec
         rec.startRecording()
         recording = true
@@ -48,9 +114,11 @@ class AudioRecorder {
             val bytesPerSecond = SAMPLE_RATE * 2
             var total = 0L
             var lastSound = 0L
+            var live = false
             while (recording) {
                 val n = rec.read(readBuf, 0, readBuf.size)
                 if (n > 0) {
+                    if (!live && peak(readBuf, n) > 0) { live = true; onLive?.invoke() }
                     synchronized(buffer) { buffer.write(readBuf, 0, n) }
                     onChunk?.invoke(readBuf.copyOf(n))
                     total += n
@@ -87,6 +155,7 @@ class AudioRecorder {
             audioRecord?.release()
         } catch (_: Exception) {}
         audioRecord = null
+        releaseRoute()
         return synchronized(buffer) { buffer.toByteArray() }
     }
 }
