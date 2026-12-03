@@ -24,6 +24,10 @@ class AudioRecorder {
         private const val MAX_SECONDS = 10 * 60 // the server refuses more than 15
         private const val SILENCE_SECONDS = 90
         private const val SILENCE_PEAK = 700 // of 32767; speech into a phone peaks well above this
+
+        // Off since 2026-12-03: with a headset connected, recordings came out
+        // without usable speech (Whisper returned "Thank you").
+        private const val USE_HEADSET_MIC = false
     }
 
     private var audioRecord: AudioRecord? = null
@@ -99,7 +103,7 @@ class AudioRecorder {
     ) {
         if (recording) return
         synchronized(buffer) { buffer.reset() }
-        val headset = routeToHeadset(context)
+        val headset = if (USE_HEADSET_MIC) routeToHeadset(context) else null
         val minBufSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBufSize, 4096)
         // The headset mic is only reachable on the call path (VOICE_COMMUNICATION).
