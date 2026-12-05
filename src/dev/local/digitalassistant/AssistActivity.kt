@@ -99,13 +99,6 @@ class AssistActivity : Activity() {
         cardParams.gravity = Gravity.CENTER
         root.addView(card, cardParams)
         setContentView(root)
-        // Switch the headset to the call profile now, while the menu is on screen:
-        // Android mutes the music for ~2 s when that happens, so it is better done
-        // before "Dictate" is tapped. Undone after 8 s if nothing started recording.
-        if (android.provider.Settings.Global.getInt(contentResolver, "da_early", 1) == 1) {
-            audioRecorder.prewarm(this)
-            mainHandler.postDelayed({ if (!audioRecorder.isRecording()) audioRecorder.cancelPrewarm() }, 8000)
-        }
 
         showActionMenu()
     }
