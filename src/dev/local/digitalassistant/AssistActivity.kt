@@ -308,10 +308,14 @@ class AssistActivity : Activity() {
     }
 
     /** Settled words in the normal colour, the still-changing tail muted. */
+    private val SHOW_TENTATIVE = false
+
     private fun showPartial(stable: String, tentative: String) {
         val view = liveView ?: return
         val text = SpannableStringBuilder(stable)
-        if (tentative.isNotEmpty()) {
+        // The grey tail (the newest single decode) is a rough guess that often
+        // differs from the final text, so it is not shown (2026-12-05).
+        if (SHOW_TENTATIVE && tentative.isNotEmpty()) {
             if (text.isNotEmpty()) text.append(' ')
             val from = text.length
             text.append(tentative)
