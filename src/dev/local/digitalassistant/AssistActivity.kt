@@ -221,6 +221,7 @@ class AssistActivity : Activity() {
     // ------------------------------------------------------------ dictate
 
     private fun startDictating() {
+        audioRecorder.prewarm(this)
         // FLAG_NOT_FOCUSABLE (which implies FLAG_NOT_TOUCH_MODAL, already
         // set unconditionally in onCreate() for every action) keeps real
         // window/accessibility focus on whatever app is underneath for as

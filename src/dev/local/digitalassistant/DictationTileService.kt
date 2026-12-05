@@ -35,6 +35,7 @@ class DictationTileService : TileService() {
             toast("Open the Digital Assistant app once to grant microphone access")
             return
         }
+        audioRecorder.prewarm(this)
         audioRecorder.start(
             this,
             onAutoStop = { mainHandler.post { if (audioRecorder.isRecording()) stopAndTranscribe() } },

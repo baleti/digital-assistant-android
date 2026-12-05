@@ -46,6 +46,19 @@ class AudioRecorder {
 
     fun isRecording(): Boolean = recording
 
+    private var prewarmed: AudioDeviceInfo? = null
+    private var t0 = android.os.SystemClock.elapsedRealtime()
+
+    /** Call as early as possible once dictation is certain: starts the slow
+     * Bluetooth switch to the call profile while the UI and the server
+     * connection are still being set up. start() then reuses it. */
+    fun prewarm(context: Context) {
+        if (recording || !USE_HEADSET_MIC || prewarmed != null) return
+        t0 = android.os.SystemClock.elapsedRealtime()
+        prewarmed = routeToHeadset(context)
+        android.util.Log.i(TAG, "prewarm: headset=${prewarmed?.type}")
+    }
+
     /** True while the recording is routed to a Bluetooth headset mic. */
     fun usingHeadset(): Boolean = routedToHeadset
 
@@ -129,7 +142,9 @@ class AudioRecorder {
     ) {
         if (recording) return
         synchronized(buffer) { buffer.reset() }
-        val headset = if (USE_HEADSET_MIC) routeToHeadset(context) else null
+        val headset = if (USE_HEADSET_MIC) (prewarmed ?: routeToHeadset(context)) else null
+        prewarmed = null
+        android.util.Log.i(TAG, "start() t=${android.os.SystemClock.elapsedRealtime() - t0}ms after prewarm/entry")
         val minBufSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBufSize, 4096)
         // The headset mic is only reachable on the call path (VOICE_COMMUNICATION).
