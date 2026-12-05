@@ -25,9 +25,14 @@ class AudioRecorder {
         private const val SILENCE_SECONDS = 90
         private const val SILENCE_PEAK = 700 // of 32767; speech into a phone peaks well above this
 
-        // Off since 2026-12-03: with a headset connected, recordings came out
-        // without usable speech (Whisper returned "Thank you").
-        private const val USE_HEADSET_MIC = false
+        // Switched off 2026-12-03 (recordings came out without usable speech,
+        // Whisper returned "Thank you"), back on 2026-12-05 with checks: the
+        // routed device is logged, "live" needs real signal, and a headset that
+        // stays silent falls back to the phone mic.
+        private const val USE_HEADSET_MIC = true
+        private const val TAG = "AudioRecorder"
+        private const val LIVE_PEAK = 40 // above idle noise / dither
+        private const val HEADSET_GIVE_UP_SECONDS = 4
     }
 
     private var audioRecord: AudioRecord? = null
@@ -108,10 +113,11 @@ class AudioRecorder {
         val bufSize = maxOf(minBufSize, 4096)
         // The headset mic is only reachable on the call path (VOICE_COMMUNICATION).
         val source = if (headset != null) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC
-        val rec = AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+        var rec = AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
         if (headset != null) rec.setPreferredDevice(headset)
         audioRecord = rec
         rec.startRecording()
+        android.util.Log.i(TAG, "start: headsetRequested=${headset?.type} source=$source routed=${rec.routedDevice?.type}/${rec.routedDevice?.productName}")
         recording = true
         recordingThread = Thread {
             val readBuf = ByteArray(bufSize)
@@ -119,10 +125,28 @@ class AudioRecorder {
             var total = 0L
             var lastSound = 0L
             var live = false
+            var onHeadset = headset != null
             while (recording) {
                 val n = rec.read(readBuf, 0, readBuf.size)
                 if (n > 0) {
-                    if (!live && peak(readBuf, n) > 0) { live = true; onLive?.invoke() }
+                    if (!live && peak(readBuf, n) > LIVE_PEAK) {
+                        live = true
+                        android.util.Log.i(TAG, "live after ${total / bytesPerSecond.toDouble()}s routed=${rec.routedDevice?.type}")
+                        onLive?.invoke()
+                    }
+                    // Headset never delivered signal: switch to the phone mic.
+                    if (!live && onHeadset && total >= HEADSET_GIVE_UP_SECONDS.toLong() * bytesPerSecond) {
+                        android.util.Log.w(TAG, "headset silent for ${HEADSET_GIVE_UP_SECONDS}s, falling back to phone mic")
+                        try { rec.stop(); rec.release() } catch (_: Exception) {}
+                        releaseRoute()
+                        rec = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+                        audioRecord = rec
+                        rec.startRecording()
+                        onHeadset = false
+                        synchronized(buffer) { buffer.reset() }
+                        total = 0; lastSound = 0
+                        continue
+                    }
                     synchronized(buffer) { buffer.write(readBuf, 0, n) }
                     onChunk?.invoke(readBuf.copyOf(n))
                     total += n
