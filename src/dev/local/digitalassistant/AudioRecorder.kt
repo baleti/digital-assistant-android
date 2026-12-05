@@ -65,6 +65,18 @@ class AudioRecorder {
 
     @Volatile private var prewarmThread: Thread? = null
 
+    /** Undoes prewarm() if no recording followed: back to music profile and normal audio mode. */
+    fun cancelPrewarm() {
+        if (recording) return
+        val t = prewarmThread
+        if (t == null && prewarmed == null && !routedToHeadset) return
+        try { t?.join(2000) } catch (_: InterruptedException) {}
+        prewarmThread = null
+        prewarmed = null
+        releaseRoute()
+        android.util.Log.i(TAG, "prewarm cancelled")
+    }
+
     /** True while the recording is routed to a Bluetooth headset mic. */
     fun usingHeadset(): Boolean = routedToHeadset
 
@@ -82,14 +94,15 @@ class AudioRecorder {
         audioManager = am
         val types = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
         return try {
+            val headsetDev = if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices.firstOrNull { it.type in types } else null
+            if (Build.VERSION.SDK_INT >= 31 && headsetDev == null) return null
             savedMode = am.mode
             // Experiment switch (adb: settings put global da_call_mode 0/1).
             val callMode = android.provider.Settings.Global.getInt(context.contentResolver, "da_call_mode", 1) == 1
             android.util.Log.i(TAG, "callMode=$callMode")
             if (callMode) am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= 31) {
-                val dev = am.availableCommunicationDevices.firstOrNull { it.type in types } ?: return null
-                if (!am.setCommunicationDevice(dev)) return null
+                if (!am.setCommunicationDevice(headsetDev!!)) return null
             } else {
                 if (!am.isBluetoothScoAvailableOffCall ||
                     am.getDevices(AudioManager.GET_DEVICES_INPUTS).none { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
@@ -159,8 +172,18 @@ class AudioRecorder {
         val minBufSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val bufSize = maxOf(minBufSize, 4096)
         // The headset mic is only reachable on the call path (VOICE_COMMUNICATION).
-        val source = if (headset != null) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC
+        // Experiment switches (adb: settings put global da_source 7|6|1, da_fx 0|1).
+        val cr = context.contentResolver
+        val expSource = android.provider.Settings.Global.getInt(cr, "da_source", MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+        val source = if (headset != null) expSource else MediaRecorder.AudioSource.MIC
         var rec = AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+        if (android.provider.Settings.Global.getInt(cr, "da_fx", 1) == 0) {
+            // Switch off the platform's voice processing (noise suppression / echo cancel / gain control).
+            try { android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId)?.enabled = false } catch (_: Throwable) {}
+            try { android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.enabled = false } catch (_: Throwable) {}
+            try { android.media.audiofx.AutomaticGainControl.create(rec.audioSessionId)?.enabled = false } catch (_: Throwable) {}
+        }
+        android.util.Log.i(TAG, "exp source=$source fx=${android.provider.Settings.Global.getInt(cr, "da_fx", 1)}")
         if (headset != null) rec.setPreferredDevice(headset)
         audioRecord = rec
         rec.startRecording()
