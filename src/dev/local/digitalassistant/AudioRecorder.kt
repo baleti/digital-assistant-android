@@ -32,7 +32,7 @@ class AudioRecorder {
         private const val USE_HEADSET_MIC = true
         private const val TAG = "AudioRecorder"
         private const val LIVE_PEAK = 40 // above idle noise / dither
-        private const val HEADSET_GIVE_UP_SECONDS = 4
+        private const val HEADSET_GIVE_UP_SECONDS = 5
     }
 
     private var audioRecord: AudioRecord? = null
@@ -73,15 +73,32 @@ class AudioRecorder {
                 am.isBluetoothScoOn = true
             }
             routedToHeadset = true
+            requestFocus(am)
             am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type in types }
         } catch (_: Exception) {
             null
         }
     }
 
+    private var focusRequest: android.media.AudioFocusRequest? = null
+
+    /** Pauses music so it is not playing into the headset while it switches to the call profile. */
+    private fun requestFocus(am: AudioManager) {
+        try {
+            val r = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setOnAudioFocusChangeListener { }.build()
+            if (am.requestAudioFocus(r) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focusRequest = r
+        } catch (_: Exception) {}
+    }
+
     @Suppress("DEPRECATION")
     private fun releaseRoute() {
         val am = audioManager ?: return
+        focusRequest?.let { try { am.abandonAudioFocusRequest(it) } catch (_: Exception) {} }
+        focusRequest = null
         if (routedToHeadset) try {
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
             else {
@@ -126,26 +143,42 @@ class AudioRecorder {
             var lastSound = 0L
             var live = false
             var onHeadset = headset != null
+            var settled = false
+            var waited = 0L
             while (recording) {
                 val n = rec.read(readBuf, 0, readBuf.size)
                 if (n > 0) {
-                    if (!live && peak(readBuf, n) > LIVE_PEAK) {
+                    if (!live && (!onHeadset || settled) && peak(readBuf, n) > LIVE_PEAK) {
                         live = true
                         android.util.Log.i(TAG, "live after ${total / bytesPerSecond.toDouble()}s routed=${rec.routedDevice?.type}")
                         onLive?.invoke()
                     }
-                    // Headset never delivered signal: switch to the phone mic.
-                    if (!live && onHeadset && total >= HEADSET_GIVE_UP_SECONDS.toLong() * bytesPerSecond) {
-                        android.util.Log.w(TAG, "headset silent for ${HEADSET_GIVE_UP_SECONDS}s, falling back to phone mic")
-                        try { rec.stop(); rec.release() } catch (_: Exception) {}
-                        releaseRoute()
-                        rec = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
-                        audioRecord = rec
-                        rec.startRecording()
-                        onHeadset = false
-                        synchronized(buffer) { buffer.reset() }
-                        total = 0; lastSound = 0
-                        continue
+                    // Recording starts on the phone mic and only moves to the headset
+                    // once the Bluetooth call profile is up (music playing slows
+                    // this or stops it). Audio from before that is discarded; if the
+                    // switch never happens, use the phone mic cleanly.
+                    if (onHeadset && !settled) {
+                        if (rec.routedDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            rec.routedDevice?.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                            settled = true
+                            android.util.Log.i(TAG, "headset route confirmed after ${waited / bytesPerSecond.toDouble()}s")
+                            synchronized(buffer) { buffer.reset() }
+                            total = 0; lastSound = 0; live = false
+                        } else {
+                            waited += n
+                            if (waited >= HEADSET_GIVE_UP_SECONDS.toLong() * bytesPerSecond) {
+                                android.util.Log.w(TAG, "headset route never came up, using phone mic")
+                                try { rec.stop(); rec.release() } catch (_: Exception) {}
+                                releaseRoute()
+                                rec = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
+                                audioRecord = rec
+                                rec.startRecording()
+                                onHeadset = false
+                                synchronized(buffer) { buffer.reset() }
+                                total = 0; lastSound = 0; live = false
+                            }
+                            continue
+                        }
                     }
                     synchronized(buffer) { buffer.write(readBuf, 0, n) }
                     onChunk?.invoke(readBuf.copyOf(n))
