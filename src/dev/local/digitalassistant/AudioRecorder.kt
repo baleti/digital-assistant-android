@@ -194,6 +194,11 @@ class AudioRecorder {
                             android.util.Log.i(TAG, "headset route confirmed after ${waited / bytesPerSecond.toDouble()}s")
                             synchronized(buffer) { buffer.reset() }
                             total = 0; lastSound = 0; live = false
+                            // Ready as soon as the route is confirmed: the headset's
+                            // noise gate sends silence until you speak, so waiting
+                            // for sound made the "speak now" cue come late.
+                            live = true
+                            onLive?.invoke()
                         } else {
                             waited += n
                             if (waited >= HEADSET_GIVE_UP_SECONDS.toLong() * bytesPerSecond) {
