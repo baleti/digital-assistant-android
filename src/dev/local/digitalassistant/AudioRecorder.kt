@@ -42,6 +42,7 @@ class AudioRecorder {
 
     private var audioManager: AudioManager? = null
     private var routedToHeadset = false
+    private var savedMode = AudioManager.MODE_NORMAL
 
     fun isRecording(): Boolean = recording
 
@@ -62,6 +63,8 @@ class AudioRecorder {
         audioManager = am
         val types = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
         return try {
+            savedMode = am.mode
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= 31) {
                 val dev = am.availableCommunicationDevices.firstOrNull { it.type in types } ?: return null
                 if (!am.setCommunicationDevice(dev)) return null
@@ -99,6 +102,7 @@ class AudioRecorder {
         val am = audioManager ?: return
         focusRequest?.let { try { am.abandonAudioFocusRequest(it) } catch (_: Exception) {} }
         focusRequest = null
+        try { am.mode = savedMode } catch (_: Exception) {}
         if (routedToHeadset) try {
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
             else {
