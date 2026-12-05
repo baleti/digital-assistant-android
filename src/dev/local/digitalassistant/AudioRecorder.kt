@@ -53,11 +53,17 @@ class AudioRecorder {
      * Bluetooth switch to the call profile while the UI and the server
      * connection are still being set up. start() then reuses it. */
     fun prewarm(context: Context) {
-        if (recording || !USE_HEADSET_MIC || prewarmed != null) return
+        if (recording || !USE_HEADSET_MIC || prewarmed != null || prewarmThread != null) return
         t0 = android.os.SystemClock.elapsedRealtime()
-        prewarmed = routeToHeadset(context)
-        android.util.Log.i(TAG, "prewarm: headset=${prewarmed?.type}")
+        val ctx = context.applicationContext
+        prewarmThread = Thread {
+            val d = routeToHeadset(ctx)
+            prewarmed = d
+            android.util.Log.i(TAG, "prewarm done in ${android.os.SystemClock.elapsedRealtime() - t0}ms headset=${d?.type}")
+        }.apply { isDaemon = true; start() }
     }
+
+    @Volatile private var prewarmThread: Thread? = null
 
     /** True while the recording is routed to a Bluetooth headset mic. */
     fun usingHeadset(): Boolean = routedToHeadset
@@ -77,7 +83,10 @@ class AudioRecorder {
         val types = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
         return try {
             savedMode = am.mode
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            // Experiment switch (adb: settings put global da_call_mode 0/1).
+            val callMode = android.provider.Settings.Global.getInt(context.contentResolver, "da_call_mode", 1) == 1
+            android.util.Log.i(TAG, "callMode=$callMode")
+            if (callMode) am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= 31) {
                 val dev = am.availableCommunicationDevices.firstOrNull { it.type in types } ?: return null
                 if (!am.setCommunicationDevice(dev)) return null
@@ -142,6 +151,8 @@ class AudioRecorder {
     ) {
         if (recording) return
         synchronized(buffer) { buffer.reset() }
+        prewarmThread?.let { try { it.join(2000) } catch (_: InterruptedException) {} }
+        prewarmThread = null
         val headset = if (USE_HEADSET_MIC) (prewarmed ?: routeToHeadset(context)) else null
         prewarmed = null
         android.util.Log.i(TAG, "start() t=${android.os.SystemClock.elapsedRealtime() - t0}ms after prewarm/entry")
