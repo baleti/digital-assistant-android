@@ -76,7 +76,7 @@ class AudioRecorder {
                 am.isBluetoothScoOn = true
             }
             routedToHeadset = true
-            requestFocus(am)
+            // No audio focus request: music must keep playing while dictating.
             am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type in types }
         } catch (_: Exception) {
             null
